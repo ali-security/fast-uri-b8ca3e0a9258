@@ -250,13 +250,14 @@ const AUTHORITY_INTRODUCER_REGION = /^(?:[^#/:?]+:)?([/\\\t\n\r]*)/
 
 const AUTHORITY_BACKSLASH_ERROR = 'URI authority must not contain a literal backslash.'
 const AUTHORITY_INTRODUCER_WHITESPACE_ERROR = 'URI authority introducer must not contain whitespace.'
+const HOST_MALFORMED_ERROR = 'URI host is malformed.'
 
 /**
  * @param {string|undefined} error
  * @returns {boolean}
  */
 function isMalformedAuthorityError (error) {
-  return error === AUTHORITY_BACKSLASH_ERROR || error === AUTHORITY_INTRODUCER_WHITESPACE_ERROR
+  return error === AUTHORITY_BACKSLASH_ERROR || error === AUTHORITY_INTRODUCER_WHITESPACE_ERROR || error === HOST_MALFORMED_ERROR
 }
 
 /**
@@ -278,6 +279,7 @@ function parse (uri, opts) {
   }
 
   let isIP = false
+  let malformedIPLiteral = false
   if (options.reference === 'suffix') {
     if (options.scheme) {
       uri = options.scheme + ':' + uri
@@ -337,9 +339,23 @@ function parse (uri, opts) {
     if (parsed.host) {
       const ipv4result = isIPv4(parsed.host)
       if (ipv4result === false) {
+        const bracketedIPLiteral = parsed.host[0] === '[' && parsed.host[parsed.host.length - 1] === ']'
+        // A bracket anywhere in the host marks an IP-literal attempt, so an
+        // unbalanced or misplaced one is malformed rather than a reg-name:
+        // "[fe80::1" or "prefix]@127.0.0.1" would otherwise fall through to the
+        // IDN/percent-decoding paths below and be repaired into a different host.
+        const hasIPLiteralBracket = parsed.host.indexOf('[') !== -1 || parsed.host.indexOf(']') !== -1
         const ipv6result = normalizeIPv6(parsed.host)
-        parsed.host = ipv6result.host.toLowerCase()
-        isIP = ipv6result.isIPV6
+        isIP = ipv6result.isIPV6 || ipv6result.isIPVFuture === true
+        malformedIPLiteral = hasIPLiteralBracket && (!bracketedIPLiteral || ipv6result.error === true)
+        parsed.host = isIP ? ipv6result.host : ipv6result.host.toLowerCase()
+
+        if (malformedIPLiteral) {
+          // A bracketed IP literal that does not parse must be rejected, not
+          // rewritten: silently truncating it (e.g. "[::not-valid]" -> "[::]")
+          // hands back a different, valid-looking host than the one supplied.
+          parsed.error = parsed.error || HOST_MALFORMED_ERROR
+        }
       } else {
         isIP = true
       }
@@ -365,7 +381,11 @@ function parse (uri, opts) {
     // check if scheme can't handle IRIs
     if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport)) {
       // if host component is a domain name
-      if (parsed.host && (options.domainHost || (schemeHandler && schemeHandler.domainHost)) && isIP === false && nonSimpleDomain(parsed.host)) {
+      // A malformed IP literal is never handed to the WHATWG URL parser: it is
+      // not a domain name, and some implementations "repair" it into a
+      // different, valid host, which is exactly the silent rewrite this
+      // rejection is meant to prevent.
+      if (parsed.host && (options.domainHost || (schemeHandler && schemeHandler.domainHost)) && isIP === false && !malformedIPLiteral && nonSimpleDomain(parsed.host)) {
         // convert Unicode IDN -> ASCII IDN
         try {
           parsed.host = URL.domainToASCII(parsed.host.toLowerCase())
@@ -381,7 +401,9 @@ function parse (uri, opts) {
         if (parsed.scheme !== undefined) {
           parsed.scheme = unescape(parsed.scheme)
         }
-        if (parsed.host !== undefined) {
+        // A validated IP literal is already normalized (its zone identifier
+        // keeps its percent-encoded octets), and a malformed one is kept verbatim.
+        if (parsed.host !== undefined && !isIP && !malformedIPLiteral) {
           parsed.host = unescape(parsed.host)
         }
       }
