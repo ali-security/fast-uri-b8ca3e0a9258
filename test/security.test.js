@@ -265,3 +265,45 @@ test('parse does not reject percent-encoded authority-introducer characters', (t
     t.equal(new URL(input, 'https://allowed.com/').hostname, 'allowed.com', 'native URL keeps the base host: ' + input)
   })
 })
+
+test('equal does not match a percent-encoded scheme against a URI with an authority', (t) => {
+  // "%2f%2fevil.example:/pwn" has no authority: its scheme merely decodes to
+  // "//evil.example". Decoding it late used to make it compare equal to a URI
+  // whose authority is "evil.example" (origin-allowlist bypass).
+  const encoded = '%2f%2fevil.example:/pwn'
+  const authority = '//evil.example:/pwn'
+
+  t.plan(4)
+  t.equal(fastURI.parse(encoded).host, undefined, 'encoded scheme has no authority')
+  t.equal(fastURI.parse(authority).host, 'evil.example', 'decoded form has an authority')
+  t.equal(fastURI.equal(encoded, authority), false, encoded + ' != ' + authority)
+  t.equal(fastURI.equal(authority, encoded), false, authority + ' != ' + encoded)
+})
+
+test('equal fails closed when unescaping reveals a malformed scheme', (t) => {
+  // "x%0d%0a%3Ay" is a relative reference with no scheme, but equal() unescapes
+  // the whole string before parsing, which turns it into the CRLF scheme
+  // "x\r\n". That must compare as unequal instead of matching or throwing.
+  const input = 'x%0d%0a%3Ay'
+
+  t.plan(3)
+  t.notOk(fastURI.parse(input).error, 'the raw input is a valid relative reference')
+  t.doesNotThrow(() => fastURI.equal(input, input), 'equal does not throw')
+  t.equal(fastURI.equal(input, input), false, 'equal returns false')
+})
+
+test('resolve does not turn a percent-encoded scheme into an authority', (t) => {
+  // Decoding "%2f%2f" in the scheme after the authority had been resolved let
+  // resolve() emit "//evil.example:/pwn", a reference to host "evil.example".
+  t.plan(2)
+  t.throws(
+    () => fastURI.resolve('https://allowed.example/app/', '%2f%2fevil.example:/pwn'),
+    /URI scheme is malformed\./,
+    'encoded authority delimiters in the scheme'
+  )
+  t.throws(
+    () => fastURI.resolve('https://allowed.example/app/', '%0d%0aSet-Cookie:%20sid=attacker:/p'),
+    /URI scheme is malformed\./,
+    'encoded CRLF in the scheme'
+  )
+})
