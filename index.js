@@ -1,6 +1,6 @@
 'use strict'
 
-const { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, escapePreservingEscapes, isIPv4, nonSimpleDomain, MALFORMED_PORT_ERROR } = require('./lib/utils')
+const { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, escapePreservingEscapes, reescapeHostDelimiters, isIPv4, nonSimpleDomain, MALFORMED_PORT_ERROR } = require('./lib/utils')
 const { SCHEMES, getSchemeHandler } = require('./lib/schemes')
 
 // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
@@ -65,7 +65,9 @@ function normalize (uri, options) {
     const parsed = parse(uri, options)
     // A literal backslash in the authority is malformed: return the input
     // unchanged rather than re-serializing it into a different, valid URI.
-    // The same holds for a scheme that does not decode to a valid scheme.
+    // The same holds for a malformed authority or port (see
+    // isMalformedAuthorityError), and for a scheme that does not decode to a
+    // valid scheme.
     if (!isMalformedAuthorityError(parsed.error) && !hasMalformedScheme(parsed)) {
       uri = /** @type {T} */ (serialize(parsed, options))
     }
@@ -85,6 +87,11 @@ function resolve (baseURI, relativeURI, options) {
   const schemelessOptions = options ? Object.assign({ scheme: 'null' }, options) : { scheme: 'null' }
   const baseParsed = parse(baseURI, schemelessOptions)
   const relativeParsed = parse(relativeURI, schemelessOptions)
+  // resolve() returns a plain string with no error field, so the only safe
+  // behavior for a malformed authority (literal backslash, a malformed /
+  // whitespace-split authority introducer, a malformed IP-literal host, a path
+  // that does not start with "/" after the authority, or an out-of-range port)
+  // in either input is to throw rather than resolve it into a different, valid URI.
   if (isMalformedAuthorityError(baseParsed.error)) {
     throw new Error(baseParsed.error)
   }
@@ -326,12 +333,38 @@ const AUTHORITY_BACKSLASH_ERROR = 'URI authority must not contain a literal back
 const AUTHORITY_INTRODUCER_WHITESPACE_ERROR = 'URI authority introducer must not contain whitespace.'
 const HOST_MALFORMED_ERROR = 'URI host is malformed.'
 
+// An authority must be followed by an empty path or one that starts with "/":
+// anything else (e.g. "http://[::1]foo" or "http://example.com:80abc/path")
+// would otherwise be re-serialized into a different, valid URI.
+const AUTHORITY_PATH_ERROR = 'URI path must start with "/" when authority is present.'
+
 /**
  * @param {string|undefined} error
  * @returns {boolean}
  */
 function isMalformedAuthorityError (error) {
-  return error === AUTHORITY_BACKSLASH_ERROR || error === AUTHORITY_INTRODUCER_WHITESPACE_ERROR || error === HOST_MALFORMED_ERROR
+  return error === AUTHORITY_BACKSLASH_ERROR ||
+    error === AUTHORITY_INTRODUCER_WHITESPACE_ERROR ||
+    error === HOST_MALFORMED_ERROR ||
+    error === AUTHORITY_PATH_ERROR ||
+    error === MALFORMED_PORT_ERROR
+}
+
+/**
+ * @param {import('./types/index').URIComponent} parsed
+ * @param {RegExpMatchArray} matches
+ * @returns {string|undefined}
+ */
+function getParseError (parsed, matches) {
+  if (matches[2] !== undefined && parsed.path && parsed.path[0] !== '/') {
+    return AUTHORITY_PATH_ERROR
+  }
+
+  if (typeof parsed.port === 'number' && (parsed.port < 0 || parsed.port > 65535)) {
+    return MALFORMED_PORT_ERROR
+  }
+
+  return undefined
 }
 
 /**
@@ -425,6 +458,15 @@ function parse (uri, opts) {
     if (isNaN(parsed.port)) {
       parsed.port = matches[5]
     }
+
+    // A malformed authority or port must never be canonicalized into a
+    // different, valid URI: normalize() hands the input back untouched,
+    // equal() fails and resolve() throws (see isMalformedAuthorityError).
+    const parseError = getParseError(parsed, matches)
+    if (parseError !== undefined) {
+      parsed.error = parsed.error || parseError
+    }
+
     if (parsed.host) {
       const ipv4result = isIPv4(parsed.host)
       if (ipv4result === false) {
@@ -489,15 +531,23 @@ function parse (uri, opts) {
       if (uri.indexOf('%') !== -1) {
         // A validated IP literal is already normalized (its zone identifier
         // keeps its percent-encoded octets), and a malformed one is kept verbatim.
+        // Otherwise only unreserved bytes are decoded, once, and any gen-delim
+        // the decoding exposes is re-escaped: "%40", "%3A", "%2F", "%3F" or
+        // "%23" must not turn into live authority syntax, and "%2540" must not
+        // be decoded twice into a live "@".
         if (parsed.host !== undefined && !isIP && !malformedIPLiteral) {
-          parsed.host = unescape(parsed.host)
+          parsed.host = reescapeHostDelimiters(normalizePercentEncoding(parsed.host, true), isIP)
         }
       }
       if (parsed.path) {
         parsed.path = normalizePathEncoding(parsed.path)
       }
       if (parsed.fragment) {
-        parsed.fragment = encodeURI(decodeURIComponent(parsed.fragment))
+        try {
+          parsed.fragment = encodeURI(decodeURIComponent(parsed.fragment))
+        } catch (e) {
+          parsed.error = parsed.error || 'URI malformed'
+        }
       }
     }
 
