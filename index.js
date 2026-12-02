@@ -31,7 +31,15 @@ function normalize (uri, options) {
  */
 function resolve (baseURI, relativeURI, options) {
   const schemelessOptions = options ? Object.assign({ scheme: 'null' }, options) : { scheme: 'null' }
-  const resolved = resolveComponent(parse(baseURI, schemelessOptions), parse(relativeURI, schemelessOptions), schemelessOptions, true)
+  const baseParsed = parse(baseURI, schemelessOptions)
+  const relativeParsed = parse(relativeURI, schemelessOptions)
+  if (isMalformedAuthorityError(baseParsed.error)) {
+    throw new Error(baseParsed.error)
+  }
+  if (isMalformedAuthorityError(relativeParsed.error)) {
+    throw new Error(relativeParsed.error)
+  }
+  const resolved = resolveComponent(baseParsed, relativeParsed, schemelessOptions, true)
   schemelessOptions.skipEscape = true
   return serialize(resolved, schemelessOptions)
 }
@@ -231,14 +239,24 @@ const URI_PARSE = /^(?:([^#/:?]+):)?(?:\/\/((?:([^#/?@]*)@)?(\[[^#/?\]]+\]|[^#/:
 // with or without a scheme prefix, for the literal-backslash rejection below.
 const AUTHORITY_PREFIX = /^(?:[^#/:?]+:)?\/\/([^/?#]*)/
 
+// Captures the leading authority-introducer region after an optional scheme: a
+// run of forward slashes, backslashes, and the characters the WHATWG URL parser
+// removes before parsing (TAB U+0009, LF U+000A, CR U+000D). A valid introducer
+// is exactly "//". Node treats "\" as "/" on special schemes and strips those
+// characters first, so forms like "\\", "/\", "\/", "/<TAB>/", or a leading
+// "<TAB>//" reach an authority in Node while fast-uri's URI_PARSE folds them into
+// the path group (host confusion / SSRF / redirect bypass).
+const AUTHORITY_INTRODUCER_REGION = /^(?:[^#/:?]+:)?([/\\\t\n\r]*)/
+
 const AUTHORITY_BACKSLASH_ERROR = 'URI authority must not contain a literal backslash.'
+const AUTHORITY_INTRODUCER_WHITESPACE_ERROR = 'URI authority introducer must not contain whitespace.'
 
 /**
  * @param {string|undefined} error
  * @returns {boolean}
  */
 function isMalformedAuthorityError (error) {
-  return error === AUTHORITY_BACKSLASH_ERROR
+  return error === AUTHORITY_BACKSLASH_ERROR || error === AUTHORITY_INTRODUCER_WHITESPACE_ERROR
 }
 
 /**
@@ -278,6 +296,26 @@ function parse (uri, opts) {
   const authorityMatch = uri.match(AUTHORITY_PREFIX)
   if (authorityMatch !== null && authorityMatch[1].indexOf('\\') !== -1) {
     parsed.error = AUTHORITY_BACKSLASH_ERROR
+  }
+
+  // Reject a malformed or whitespace-smuggled authority introducer. fast-uri
+  // only recognizes a literal "//"; anything else in the leading separator run
+  // (a backslash, or a "//" that appears only after removing the TAB/LF/CR that
+  // Node strips) means the authority fast-uri parses differs from the one Node's
+  // URL resolves. Reject rather than rewrite, mirroring the literal-backslash
+  // guard above. Percent-encoded forms (%5C, %09) are untouched, valid data.
+  const introducerMatch = uri.match(AUTHORITY_INTRODUCER_REGION)
+  if (introducerMatch !== null) {
+    const region = introducerMatch[1]
+    const normalizedRegion = region.replace(/[\t\n\r]/g, '')
+    // Two or more leading separators introduce an authority.
+    if (normalizedRegion.length >= 2) {
+      if (normalizedRegion.slice(0, 2) !== '//') {
+        parsed.error = parsed.error || AUTHORITY_BACKSLASH_ERROR
+      } else if (region.length !== normalizedRegion.length) {
+        parsed.error = parsed.error || AUTHORITY_INTRODUCER_WHITESPACE_ERROR
+      }
+    }
   }
 
   const matches = uri.match(URI_PARSE)
