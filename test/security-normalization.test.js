@@ -122,11 +122,9 @@ test('hostname normalization never decodes an escape more than once', (t) => {
     'https://169%252e254%252e169%252e254/latest/meta-data/',
     'resolve does not turn nested dots into a metadata address'
   )
-  // parse() lower-cases a reg-name host, so the literal "5C" after the
-  // encoded percent sign comes back as "5c"; it must stay behind "%25".
   t.equal(
     fastURI.normalize('http://allowed.com%255Cevil.com/'),
-    'http://allowed.com%255cevil.com/',
+    'http://allowed.com%255Cevil.com/',
     'normalize does not activate a nested backslash'
   )
   t.equal(
@@ -147,5 +145,23 @@ test('hostname normalization decodes only current unreserved escapes', (t) => {
   t.equal(fastURI.normalize('x://%256cocalhost/'), 'x://%256cocalhost/', 'an encoded percent is preserved')
   t.equal(fastURI.normalize('x://host%2540evil/'), 'x://host%2540evil/', 'a nested authority delimiter stays inert')
   t.equal(fastURI.normalize('x://%2525/'), 'x://%2525/', 'nested encoded percent signs stay encoded')
+  t.end()
+})
+
+test('host conversion failures are not treated as comparable URLs', (t) => {
+  const malformedHost = 'http://trusted.test%2540evil.test/'
+
+  t.equal(fastURI.normalize(malformedHost), malformedHost, 'normalization preserves the failing input')
+  t.equal(fastURI.equal(malformedHost, malformedHost, {}), false, 'equal rejects a failed host conversion')
+  t.throws(
+    () => fastURI.resolve(malformedHost, 'child', { domainHost: true }),
+    /Host's domain name can not be converted to ASCII/,
+    'resolve propagates a host conversion failure'
+  )
+  t.equal(
+    fastURI.equal('http://evil.com%2F.allowed.com/', 'http://evil.com%2f.allowed.com/'),
+    false,
+    'an encoded delimiter the WHATWG host parser rejects is not comparable'
+  )
   t.end()
 })

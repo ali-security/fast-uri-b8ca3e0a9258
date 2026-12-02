@@ -513,3 +513,131 @@ test('resolve does not double-decode a percent-encoded escape in the host', (t) 
 
   t.end()
 })
+
+test('parse canonicalises IDN / Unicode hosts to their ASCII form', (t) => {
+  const cases = [
+    {
+      input: 'http://127\u30020\u30020\u30021/',
+      expectedHost: '127.0.0.1',
+      description: 'full-width ideographic stops as octet separators'
+    },
+    {
+      input: 'http://\uFF45xample.com/',
+      expectedHost: 'example.com',
+      description: 'fullwidth e as first letter'
+    },
+    {
+      input: 'http://\u7D0D\u8C46.example.org/',
+      expectedHost: 'xn--99zt52a.example.org',
+      description: 'CJK label requiring punycode'
+    }
+  ]
+
+  t.plan(cases.length * 2)
+
+  cases.forEach(({ input, expectedHost, description }) => {
+    const parsed = fastURI.parse(input)
+    t.notOk(parsed.error, `parse should not set error: ${description}`)
+    t.equal(parsed.host, expectedHost, `host canonicalised to ASCII: ${description}`)
+  })
+})
+
+test('resolve canonicalises the host using the final resolved scheme', (t) => {
+  const cases = [
+    {
+      base: 'http://trusted.example/base',
+      relative: '//127\u30020\u30020\u30021/private',
+      expected: 'http://127.0.0.1/private',
+      expectedHost: '127.0.0.1',
+      description: 'scheme-relative loopback host'
+    },
+    {
+      base: 'https://ex\u00ADample.com/base',
+      relative: 'child',
+      expected: 'https://example.com/child',
+      expectedHost: 'example.com',
+      description: 'host inherited from the base'
+    },
+    {
+      base: 'http://trusted.example/base',
+      relative: 'http://ex\u200Bample.com/',
+      expected: 'http://example.com/',
+      expectedHost: 'example.com',
+      description: 'absolute relative reference'
+    }
+  ]
+
+  t.plan(cases.length * 2)
+
+  cases.forEach(({ base, relative, expected, expectedHost, description }) => {
+    const resolved = fastURI.resolve(base, relative)
+    t.equal(resolved, expected, description)
+    t.equal(fastURI.parse(resolved).host, expectedHost, `${description} reparses consistently`)
+  })
+})
+
+test('resolve applies domain canonicalisation only when the effective scheme opts in', (t) => {
+  const host = 'ex\u00ADample.com'
+
+  t.plan(2)
+  t.equal(
+    fastURI.resolve('uri://trusted.example/', `//${host}/`),
+    `uri://${host}/`,
+    'an unsupported scheme preserves the host'
+  )
+  t.equal(
+    fastURI.resolve('http://trusted.example/', `//${host}/`, { unicodeSupport: true }),
+    `http://${host}/`,
+    'unicodeSupport preserves the Unicode host'
+  )
+})
+
+test('resolve throws when the final scheme cannot canonicalise the host', (t) => {
+  const invalidHost = '\u200D.example'
+  const cases = [
+    ['http://trusted.example/', `//${invalidHost}/`],
+    [`https://${invalidHost}/base`, 'child'],
+    ['http://trusted.example/', `http://${invalidHost}/`],
+    ['http://trusted.example/', `//${invalidHost}%2Etest/`]
+  ]
+
+  t.plan(cases.length)
+
+  cases.forEach(([base, relative]) => {
+    t.throws(
+      () => fastURI.resolve(base, relative),
+      /Host's domain name can not be converted to ASCII/,
+      `${base} + ${relative}`
+    )
+  })
+})
+
+test('normalize and equal agree with the WHATWG host for IDN / Unicode hosts', (t) => {
+  const cases = [
+    ['http://127\u30020\u30020\u30021/', 'http://127.0.0.1/'],
+    ['https://\uFF45xample.com/a', 'https://example.com/a'],
+    ['ws://\u7D0D\u8C46.example.org/chat', 'ws://xn--99zt52a.example.org/chat']
+  ]
+
+  t.plan(cases.length * 3)
+
+  cases.forEach(([input, expected]) => {
+    t.equal(fastURI.normalize(input), expected, `normalize ${expected}`)
+    t.equal(fastURI.equal(input, expected), true, `equal ${expected}`)
+    t.equal(new URL(fastURI.normalize(input)).hostname, new URL(input).hostname, `matches WHATWG hostname for ${expected}`)
+  })
+})
+
+test('resolve keeps an encoded ASCII host the WHATWG parser rejects', (t) => {
+  t.plan(2)
+  t.equal(
+    fastURI.resolve('http://trusted.example/', '//a%00b.example/'),
+    'http://a%00b.example/',
+    'percent escapes in an ASCII reg-name are data'
+  )
+  t.throws(
+    () => fastURI.resolve('http://trusted.example/', '//a%25\u0080.example/'),
+    /Host's domain name can not be converted to ASCII/,
+    'a raw non-ASCII host still fails closed'
+  )
+})
