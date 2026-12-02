@@ -1,6 +1,6 @@
 'use strict'
 
-const { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizeComponentEncoding, isIPv4, nonSimpleDomain } = require('./lib/utils')
+const { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, escapePreservingEscapes, isIPv4, nonSimpleDomain } = require('./lib/utils')
 const { SCHEMES, getSchemeHandler } = require('./lib/schemes')
 
 // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
@@ -44,7 +44,7 @@ function serializeComparableComponent (component, options) {
   // valid scheme has no comparable form: fail closed instead of letting the
   // comparison succeed on a rewritten URI.
   try {
-    return serialize(normalizeComponentEncoding(component, true), { ...options, skipEscape: true })
+    return serialize(component, options)
   } catch (e) {
     if (e instanceof TypeError && e.message === MALFORMED_SCHEME_ERROR) {
       return undefined
@@ -182,8 +182,7 @@ function equal (uriA, uriB, options) {
     if (isMalformedAuthorityError(parsedA.error) || hasMalformedScheme(parsedA)) {
       return false
     }
-    uriA = unescape(uriA)
-    uriA = serializeComparableComponent(parse(uriA, options), options)
+    uriA = serializeComparableComponent(parsedA, options)
     if (uriA === undefined) {
       return false
     }
@@ -199,8 +198,7 @@ function equal (uriA, uriB, options) {
     if (isMalformedAuthorityError(parsedB.error) || hasMalformedScheme(parsedB)) {
       return false
     }
-    uriB = unescape(uriB)
-    uriB = serializeComparableComponent(parse(uriB, options), options)
+    uriB = serializeComparableComponent(parsedB, options)
     if (uriB === undefined) {
       return false
     }
@@ -251,13 +249,13 @@ function serialize (cmpts, opts) {
 
   if (component.path !== undefined) {
     if (!options.skipEscape) {
-      component.path = escape(component.path)
+      component.path = escapePreservingEscapes(component.path)
 
       if (component.scheme !== undefined) {
         component.path = component.path.split('%3A').join(':')
       }
     } else {
-      component.path = unescape(component.path)
+      component.path = normalizePercentEncoding(component.path)
     }
   }
 
@@ -495,7 +493,7 @@ function parse (uri, opts) {
         }
       }
       if (parsed.path) {
-        parsed.path = escape(unescape(parsed.path))
+        parsed.path = normalizePathEncoding(parsed.path)
       }
       if (parsed.fragment) {
         parsed.fragment = encodeURI(decodeURIComponent(parsed.fragment))

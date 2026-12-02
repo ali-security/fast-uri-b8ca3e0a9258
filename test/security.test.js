@@ -281,15 +281,17 @@ test('equal does not match a percent-encoded scheme against a URI with an author
 })
 
 test('equal fails closed when unescaping reveals a malformed scheme', (t) => {
-  // "x%0d%0a%3Ay" is a relative reference with no scheme, but equal() unescapes
-  // the whole string before parsing, which turns it into the CRLF scheme
-  // "x\r\n". That must compare as unequal instead of matching or throwing.
+  // "x%0d%0a%3Ay" is a relative reference with no scheme. Its escapes are
+  // data: decoding them must never turn it into the CRLF scheme "x\r\n", so it
+  // must not compare equal to the decoded form, and equal must not throw.
   const input = 'x%0d%0a%3Ay'
+  const decoded = 'x\r\n:y'
 
-  t.plan(3)
+  t.plan(4)
   t.notOk(fastURI.parse(input).error, 'the raw input is a valid relative reference')
   t.doesNotThrow(() => fastURI.equal(input, input), 'equal does not throw')
-  t.equal(fastURI.equal(input, input), false, 'equal returns false')
+  t.equal(fastURI.equal(input, decoded), false, 'equal returns false against the decoded scheme')
+  t.equal(fastURI.equal(decoded, input), false, 'equal returns false against the encoded reference')
 })
 
 test('resolve does not turn a percent-encoded scheme into an authority', (t) => {
